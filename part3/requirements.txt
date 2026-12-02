@@ -1,0 +1,6 @@
+# Install the root requirements first. This range is used by the supplied Trainer/PEFT code.
+transformers>=4.57.1,<5
+peft>=0.18,<0.19
+accelerate>=1.10,<2
+sentencepiece>=0.2
+datasets>=3.6,<4

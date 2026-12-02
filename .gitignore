@@ -22,3 +22,6 @@ part1/results/
 .python-version
 pyproject.toml
 uv.lock
+# Project 3 generated data, models, arrays and reports
+part3/results/
+part3/batch scripts/*/

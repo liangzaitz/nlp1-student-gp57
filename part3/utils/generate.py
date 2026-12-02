@@ -1,4 +1,8 @@
-# Import relevant packages
+"""Tutorial Generation class, extended with batched SNLI prediction.
+
+The legacy news-classification CLI below remains for the tutorial. The SNLI
+project uses predict_snli through part3.experiment, with strict label parsing.
+"""
 import torch
 import pickle
 import argparse
@@ -9,11 +13,18 @@ from transformers import AutoTokenizer, AutoModelForCausalLM, set_seed
 from peft import PeftModel
 from tqdm import tqdm
 
+try:
+    from .snli import MODEL_IDS, pair_text, parse_label
+except ImportError:  # Existing direct tutorial script invocation
+    from snli import MODEL_IDS, pair_text, parse_label
+
 class Generation:
     def __init__(self, model_name: str, device: str, 
-                max_new_tokens: int = 300, use_bf16: bool = True, adapter_path: str = None):
+                max_new_tokens: int = 300, use_bf16: bool = True, adapter_path: str = None,
+                max_length: int = 4096):
         
         self.device = device
+        self.max_length = max_length
         self.max_new_tokens = max_new_tokens
         self.adapter_path = adapter_path
         self.tokenizer, self.model = self._load_tokenizer_and_model(
@@ -26,23 +37,20 @@ class Generation:
         if use_bf16 and torch.cuda.is_available():
             kwargs["torch_dtype"] = torch.bfloat16
         
-        if model_name == "llama-3b-instruct":
-            mid = "meta-llama/Llama-3.2-3B-Instruct"
-        elif model_name == "qwen-0.5b-instruct":
-            mid = "Qwen/Qwen2.5-0.5B-Instruct"
-        elif model_name == "qwen-0.5b-instruct-ft-lora":
-            mid = "Qwen/Qwen2.5-0.5B-Instruct"
-        else:
+        name = model_name.removesuffix("-ft-lora")
+        if name not in MODEL_IDS:
             raise ValueError(f"Model {model_name} not found")
-
-        if "ft-lora" in model_name:
-            adapter_path = self.adapter_path
-            base_model = AutoModelForCausalLM.from_pretrained(mid, **kwargs)
-            model = PeftModel.from_pretrained(base_model, adapter_path)
-            tokenizer = AutoTokenizer.from_pretrained(adapter_path)
-        else:       
-            tokenizer = AutoTokenizer.from_pretrained(mid)
-            model = AutoModelForCausalLM.from_pretrained(mid, **kwargs)
+        mid = MODEL_IDS[name]
+        if "ft-lora" in model_name and not adapter_path:
+            raise ValueError("An adapter path is required for a fine-tuned model")
+        kwargs["attn_implementation"] = "sdpa"
+        tokenizer = AutoTokenizer.from_pretrained(adapter_path or mid)
+        model = AutoModelForCausalLM.from_pretrained(mid, **kwargs)
+        if adapter_path:
+            model = PeftModel.from_pretrained(model, adapter_path)
+        if str(self.device).startswith("cuda"):
+            if not torch.cuda.is_available():
+                raise RuntimeError("CUDA requested but unavailable")
 
         # Left-padding is required for correct batched generation with decoder-only LMs
         if tokenizer.pad_token is None:
@@ -73,16 +81,13 @@ class Generation:
         return torch.tensor([self._prompt_ids(question, instruction)], device=self.device)
 
     def _batch_inputs(self, questions: list, instruction: str):
-        input_ids_list = [self._prompt_ids(q, instruction) for q in questions]
-        padded = self.tokenizer.pad(
-            {"input_ids": input_ids_list},
-            padding=True,
-            return_tensors="pt",
-        )
-        return (
-            padded["input_ids"].to(self.device),
-            padded["attention_mask"].to(self.device),
-        )
+        messages = [[{'role': 'system', 'content': instruction},
+                     {'role': 'user', 'content': f'Input: {q}\nAnswer:'}] for q in questions]
+        padded = self.tokenizer.apply_chat_template(messages, add_generation_prompt=True,
+            tokenize=True, padding=True, return_dict=True, return_tensors='pt')
+        if padded['input_ids'].shape[1] + self.max_new_tokens > self.max_length:
+            raise ValueError('Prompt exceeds max_length; increase it instead of truncating NLI inputs.')
+        return padded['input_ids'].to(self.device), padded['attention_mask'].to(self.device)
 
     def _gen_kw(self):
         return {
@@ -112,8 +117,6 @@ class Generation:
                 input_ids,
                 attention_mask=attention_mask,
                 do_sample=False,
-                temperature=0.0,
-                top_k=0,
                 **self._gen_kw(),
             )
         return self._decode_new_tokens(outputs, input_ids.shape[-1])
@@ -138,9 +141,10 @@ class Generation:
         seed: int = 42,
         temperature: float = 1.0,
         top_p: float = 1.0,
+        top_k: int = 0,
     ):
-        torch.manual_seed(seed)
-        set_seed(seed)
+        if seed is not None:
+            set_seed(seed)
 
         input_ids, attention_mask = self._batch_inputs(questions, instruction)
         with torch.inference_mode():
@@ -150,6 +154,7 @@ class Generation:
                 do_sample=True,
                 temperature=temperature,
                 top_p=top_p,
+                top_k=top_k,
                 num_return_sequences=num_return_sequences,
                 **self._gen_kw(),
             )
@@ -167,6 +172,35 @@ class Generation:
             start = i * num_return_sequences
             grouped.append(generated_strings[start : start + num_return_sequences])
         return generated_tokens, grouped
+
+    def predict_snli(self, frame, instruction, policy, seed=0, batch_size=32):
+        """Length-bucketed batches; keep raw outputs and never retry invalid labels."""
+        import numpy as np
+        from time import perf_counter
+        # Stable order and one RNG stream per run, rather than resetting each batch.
+        set_seed(seed)
+        order = np.argsort([len(pair_text(row)) for _, row in frame.iterrows()], kind="stable")
+        outputs = [None] * len(frame)
+        if str(self.device).startswith("cuda"):
+            torch.cuda.synchronize()
+        started = perf_counter()
+        for start in range(0, len(order), batch_size):
+            positions = order[start:start + batch_size]
+            texts = [pair_text(frame.iloc[int(i)]) for i in positions]
+            if policy['do_sample']:
+                _, strings = self.generate_samples_batch(texts, instruction, seed=None,
+                    temperature=policy['temperature'], top_p=policy['top_p'], top_k=policy['top_k'])
+            else:
+                _, strings = self.generate_greedy_batch(texts, instruction)
+            for i, value in zip(positions, strings):
+                outputs[int(i)] = value
+        if str(self.device).startswith("cuda"):
+            torch.cuda.synchronize()
+        predictions = frame.copy().reset_index(drop=True)
+        predictions['generated_string'] = outputs
+        predictions['prediction'] = [parse_label(value) for value in outputs]
+        return predictions, perf_counter() - started
+
 
 def parse_generated_string(generated_string: str) -> int:
     if "A" in generated_string:

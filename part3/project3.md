@@ -1,82 +1,169 @@
+# Project 3: experiment design
 
-# Project 3 overview of experiment and experiment design
+Implementation: [project.ipynb](project.ipynb), with setup and batch instructions in [README.md](README.md).
 
-Save training dataset and predictions in organised folders as pkl files using the project3 folder structure as a model, so that results can later be reinspected. Reuse scripts like generate.py from the project 3 folder as much as possible. Clearly demarcate batch job scripts in the notebook like in the tutorial, and save in a folder called "batch scripts", so that these can be submitted in bulk but manually. 
+## Task, implementation, and artifacts
 
-1. Framing the task as a 0-shot and few-shot prompting:
-    * What LLM are you using and why?
+Continue the SNLI natural language inference task from Projects 1 and 2: given a premise and hypothesis, predict `entailment`, `neutral`, or `contradiction`. Investigate whether LLM prompting and parameter-efficient adaptation improve accuracy and robustness enough to justify their computational costs.
 
-    LLama, because it is bigger; and the semantic classification task is subtle. Specifically, we are using the llama-3b-instruct supported in this course, as per the tutorial.
+Reuse the `part3` utilities, including `generate.py` and `fine_tuning.py`, adapting their tutorial news-classification assumptions to SNLI. Clearly identify batch-job stages in the notebook, following the tutorial. Save submission scripts in `part3/batch scripts/` so that jobs can be submitted manually in bulk and run independently on Snellius GPUs.
 
-    * How do you frame classification as prompting? Do you prompt the model to generate the label or did you formulate classification as multiple-choice question, or else?
+Save cleaned datasets, fold assignments, predictions, and analysis results in organised folders as `.pkl` files. Save adapters and tokenizers in their native formats. Retain example IDs, exact prompts and demonstrations, seeds, hyperparameters, checkpoints, timings, and Slurm job identifiers. Use distinct run paths to avoid parallel jobs overwriting artifacts. Save figures separately for later inspection and reporting.
 
-    Problem with generating label is that synonyms or similar labels might be missed out, and we can't manually review all datapoints. Problem with multiple choice is that simply screening for a letter can schew results. So we go for multiple choice with more sophisticated choice-labels, e.g., 'entailment', 'contradiction', 'neutral, etc. 
+## Data and evaluation protocol
 
-    * Does the instruction affect classification performance?
+Use **one fixed, approximately 60,000-pair subset of official SNLI training data**, sampled with seed 0 while keeping complete premise groups. Its exact size may differ slightly from 60,000. Reuse the verified Project 2 training-only subset and example IDs where possible. Apply Project 1's cleaning rules, but verify split membership: its development pool combined official training and validation, so its sample cannot automatically be reused while reserving official validation for dev tuning. Document any necessary differences from earlier samples.
 
-    Whether 0 or few-shot makes a difference in classification -- try all models and check for accuracy accross folds. We want to assess the following models: 0-shot; 1-shot for entailment; 3 examples for two orders: entailment-neutral-contradiction, and contradiction-neutral-entailment. So four models in total. 
+Run **five grouped folds for each of seeds 0 and 3**, following Project 2. These are two CV repetitions on the same subset, not two separately sampled subsets. Use the corresponding seed for model initialisation, demonstration sampling, and batch shuffling, recording these roles separately. Share fold assignments across candidates. Keep examples with the same premise in the same fold and check cross-split premise overlap under the established cleaning policy.
 
-    * Do the number, order or particular choice of the examples/demonstrations affect classification performance?
+| Data | Purpose | Permitted use |
+| --- | --- | --- |
+| Fixed training-only 60k subset | Pilots, demonstrations, and adapter training | Fit on training portions; evaluate on held-out pilot/CV portions |
+| Official SNLI validation (dev) | Choose shortlisted settings and checkpoints | Evaluate predictions; no gradient updates or demonstrations |
+| Official SNLI test | Final evaluation | Evaluate frozen model, prompt, and decoding choices |
+| Fixed MNLI sample and stress-test examples | Final robustness analysis | Evaluate frozen choices without further adaptation |
 
-    For few-short prompting, test whether prompting with entailment, contradiction, or neutral relation affects classification performance. We expect maybe that one order will emerge as optimal, for example, showing entailment first, then contradiction, and then contradiction. Run over two different seeds. 
+Use grouped pilot splits inside the training subset to check the pipeline, establish an epoch budget, and investigate decoding before the main CV stage. Do not select CV checkpoints using the scored fold: use the fixed pilot-selected epoch budget. Pilot and CV selection scores are exploratory; final generalisation claims rely on held-out evaluation. Disclose earlier projects' use of SNLI test when interpreting comparisons.
 
-    For non-fine-tuned models, we assess performance as accuracy on CV initially. We then test performance of the best model on the devset.
+**No full-60k training run is required before CV.** Each LoRA CV fit trains a fresh adapter on four folds (approximately 48k pairs) and evaluates on the remaining fold (approximately 12k). Full-60k training follows CV for the shortlisted dev-stage trials.
 
-    * Do sampling parameters used in generation affect classification performance?
+## 1. Zero-shot and few-shot prompting
 
-    Sampling parameters: test temperature, top_p, and top-k for 2 different reasonable values each, for the 0-shot base model. 
+### Model and classification format
 
-    Produce plots as in tutorial 3, but use accuracy and precision as main metrics, not precision and recall.
+Use `llama-3b-instruct`, corresponding to `meta-llama/Llama-3.2-3B-Instruct`, for both prompting and LoRA adaptation. Its larger size than the tutorial's Qwen model motivates investigating it for subtle semantic classification; whether that helps is an empirical question.
 
-    * These are some hyperparameters that need to be considered when employing an LLM for the task. You could even consider to extend your experiments to a different family of LLMs, and see whether they perform better (however, be considerate of the resources available to you; stick to a model of a similar size in terms of model parameters). 
+Llama and Qwen are pretrained model families. LoRA is an adaptation method applicable to either; it does not require Qwen. Using Llama throughout allows comparison against the same untuned backbone. Additional model families are outside the initial implementation scope.
 
-    We do not code this in the first place, so skip for now. Use BERT small model, if needed. This uses both encoder and decoder. 
+Present the premise and hypothesis with explicit definitions of the three allowed labels. Require exactly one canonical label. Parse labels strictly after defined whitespace/case normalisation, rather than matching a letter or arbitrary substring. Retain raw responses and count invalid outputs as incorrect, reporting their rate separately. Apply the same output-handling policy to all candidates.
 
+### Prompt configurations
 
-2. Fine tuning:
-    * What approach did you use and why? Can you sketch, briefly and intuitively, how this technique makes the fine tuning problem more computationally approachable with the resources you have access to?
+Compare four configurations:
 
-    Read LoRA paper, but basically, you use a qwen model to learn small matrices that are added to the attention layers, not all parameters of the classification model. This should be evaluated on the base model on the devset which will be the llama model with 0-shot prompting.
+1. Zero-shot, with no demonstrations.
+2. One-shot, with one entailment demonstration.
+3. Three-shot, ordered entailment → neutral → contradiction.
+4. Three-shot, ordered contradiction → neutral → entailment.
 
-    * What hyperparameters did you investigate and why? What impacts did you observe in resource consumption? What were the effects in classification performance? What tradeoffs did you settle for and why?
+For each seed/fold, draw demonstrations only from that fold's training portion. Use the same three examples for both three-shot orders, and reuse their entailment example for one-shot, controlling example identity. Record demonstration IDs. The two seeds provide a limited check of example-choice and fold sensitivity; this design does not separately compare one-shot demonstrations of every class.
 
-    We do a full 5-fold CV grid comparisons for the following model configurations. Always use base 0-shot model with best hyperparameters decided in question 1. Then over 2 seeds of 60K subsets of the training data (these subsets should be the same as in project 2, with one subset being the same as in project 1) where the data is cleaned in the same way as in project 1, we train the following LoRA models: rank 4, rank 8, rank 16; learning rates 1e-4, 2e-4, and 5e-5. So 18 CV models in total. 
-    These models should be programmed so that the training can run in parallel on GPU on Snellius; and we can submit all trainings as batches, where we keep track of computational costs for each model training. 
+Score configurations on held-out CV folds and report paired results and uncertainty. Prompting does not update model weights; training folds supply few-shot demonstrations. At a fixed decoding policy, zero-shot predictions can be generated once per example and reused across fold aggregations.
 
-    As a side-experiment, we additionally train 2 models on a 180k subset of the training data on rank 4 and rank 8, with the learning rates are chosen as the best learning rates in the 60K training rounds. Again, we should be able to train in parallel. 
+Select the strongest few-shot configuration by mean CV accuracy across both repetitions. Evaluate the selected zero-shot and few-shot systems on dev using training-only demonstrations. Reuse those demonstration IDs for final test evaluation. Keep baseline prompt and decoding choices fixed after selection.
 
-    We asses the computational costs versus accuracy of each model. So we need some visualizations of CV results for each model that e.g., show accuracy/computational cost (choose some metric available on Snellius, like sacct, etc.). This should be a clearly defined metric.
+### Initial decoding study and freezing policy
 
-    We then do hyperparameter tuning of learning rate, epoch, temperature, and alpha on the devset for the two best-performing models with distinct LoRA ranks, according to the accuracy-for-compute metric (and not just accuracy). Choose one model as the best fine-tuned model based on accuracy on the devset here.
+Before main CV, conduct a small zero-shot decoding study on a fixed, grouped held-out pilot portion of the training subset. Compare greedy decoding with this full sampling grid:
 
-Finally, evaluate the following models on the test set: the highest-accuracy 0-shot model, the highest-accuracy few-shot model with the optimal parameters from the hyperparameter tuning of the 0-shot model, and the best LoRA fine-tuned model. We want confusion matrices for the test set, to be saved as distinct pictures.
+| Parameter | Proposed pilot values |
+| --- | --- |
+| Temperature | 0.2, 0.7 |
+| `top_p` | 0.9, 1.0 |
+| `top_k` | 0 (disabled), 50 |
 
-3. Comparisons:
-    * How do the different LLM-based approaches compare? How are you keeping an eye on experimental uncertainty? 
+This gives eight sampling configurations plus a greedy reference. Use sampling seeds 0 and 3 and identical pilot examples. Finalise pilot sample size and values before running the study. Select by mean pilot accuracy, preferring greedy decoding in an exact tie.
 
-    Reusing same 60,000 subset of data as in project1. We can also try with 180,000 subset of data, as in rerun experiment 2. Reusing seeds from exp2 as well. 
+Sampling controls affect predictions only when sampling is enabled. For greedy decoding use `do_sample=False` and one beam; do not interpret temperature or filtering values as active controls. If greedy wins, record `top_p=1.0` and `top_k=0` as the fixed filtering settings for the later temperature study.
 
-    * Any serious discussion should also take into account the resource perspective (tradeoffs between improved classification and increased demand for resources).
+Freeze the selected decoding policy for the main prompting comparisons and LoRA CV. Transferring the zero-shot policy to few-shot is a controlled choice, not a claim that it is optimal for few-shot. Final LoRA dev-stage temperature tuning is an **explicit exception** to this freeze; `top_p` and `top_k` remain fixed there.
 
-    Submit tasks as separate jobs to keep track of compute resources for every job. Then plot computing resources against accuracy and increase in accuracy. Estimates for this should be given for previous projects as well (how to obtain?).
+Produce tutorial-style comparison plots, using accuracy as the primary metric and macro-precision as the main supporting metric. Also retain macro-F1, class reports, and invalid-output rates.
 
-    * How about comparisons to the techniques from Projects 1 and 2?
-    * You now have a lot of results to consider, think of appropriate ways to display them and support meaningful discussions.
+## 2. LoRA fine-tuning and hyperparameter selection
 
-    Confusion matrices on the 60k subsets, and the test set for the best performing model on the 60k training data.
+### Method
 
+Apply ordinary LoRA to the same pretrained Llama checkpoint. Freeze its original weights and train low-rank adapter matrices in the attention projections. Start each candidate with a fresh adapter; do not continue adapters across ranks, learning rates, alpha settings, or folds. Use the zero-shot instruction format with the correct canonical label as the supervised target.
 
-4. In most instances, LLM-based approaches should be motivated by much more than some improved accuracy or F1. To even begin to make a case for the costs and broader impact of LLMs, we need to at a minimum be able to show that these LLM-based approaches achieve something that earlier approaches were not likely to achieve. What could that be?
+LoRA reduces trainable parameters and optimiser state, but still requires computation through the base model. Each independent fit therefore has meaningful GPU cost. See the [LoRA paper](https://arxiv.org/abs/2106.09685) and [PEFT LoRA reference](https://huggingface.co/docs/peft/package_reference/lora).
 
+### Initial rank × learning-rate CV grid
 
-    * In the tutorial we investigate domain shift. You should investigate that too. How did you obtain out-of-domain data (if you cannot find relevant OOD data, feel free to construct some, even a small sample, but give it some thought, motivate your choices and be critical about the quality of your data)? What did you observe in terms of classification performance?
+| Setting | Values |
+| --- | --- |
+| LoRA rank | 4, 8, 16 |
+| Learning rate | 5e-5, 1e-4, 2e-4 |
+| CV/model seeds | 0, 3 |
+| Grouped folds per seed | 5 |
 
-    Use a small subset of the GLUE MNLI (sample as in tutorial). 
+This gives **nine hyperparameter configurations, 18 configuration/seed CV experiments, and 90 independent adapter fits**. Use the common pilot-selected epoch budget and frozen decoding policy. Hold batch size, target modules, dropout, optimiser settings, and other training choices fixed and record them.
 
-    * We also investigated the case of robustness to pharaphrastic variation. You should investigate that too. What paraphrasing approach did you use for your task? Does it seem to work well / did you attempt to evaluate it? What was the impact of paraphrastic variation in your classifiers?
+Ordinary LoRA scales its adapter update by `alpha / rank`. Hold that ratio at 2 during CV: rank 4 uses alpha 8, rank 8 uses alpha 16, and rank 16 uses alpha 32. This controls explicit scaling while comparing rank; it is a starting convention, not a claim of optimality. Keep rank-stabilised LoRA disabled.
 
-    We use the DIPPER model as in the tutorial trained specifically to paraphrase, and paraphrase only the instruction prompt; we use the fine-tuned model. This is evaluated on the test set as well.
+Submit each fit as an independently identifiable job or independently logged array task. Jobs may run concurrently subject to the allocation. Record computational cost for each fit and its held-out prediction stage separately.
 
-    * Is there another way in which you could stress test your models further? Motivate another form of 'stress/robustness test' (another form of domain shift, or some other form of unexpected variation, or even an 'adversarial attack') and see how/if your approach holds up. Why did you choose this specific test? How did you operationalise it? And what did you observe?
+### Compute-aware shortlist
 
-    We saw last time on the LSTM model that negation-mismatch was a strong predictor of accuracy. So this time, we can remove negations in either premise or hypothesis randomly for some 
+Keep resource comparisons simple: use **accuracy and elapsed job time** as separate measurements. Run all compared candidates on the same GPU type with one GPU per fit and matched CPU/memory allocations. Record actual runtime from `sacct` (`ElapsedRaw`, in seconds), rather than the requested time limit or queue waiting time. Save the corresponding `job-statistics` report and job state. Available memory figures are supporting information, not part of the selection score.
+
+Use consistent job boundaries so that setup, training, checkpoint saving, and evaluation are included in the same way across candidates. Record training-job runtime and prediction-job runtime separately; report prediction time per 1,000 examples for inference comparisons. For the overall experiment budget, sum job runtimes, including failed attempts separately. With one identical GPU per job, this also describes the total GPU allocation time, even when jobs run in parallel. Count each allocation or array task once, not again for its job steps.
+
+Plot mean CV accuracy against mean training-job runtime across the ten seed/fold runs. Show fold/seed variability so that small timing differences are not overinterpreted. No combined accuracy/runtime score is needed.
+
+For each rank, identify its highest-mean-CV-accuracy learning rate, breaking exact ties by shorter mean training-job runtime and then lower learning rate. Shortlist:
+
+1. The overall accuracy leader.
+2. The fastest candidate of a different rank whose mean accuracy is within **0.5 percentage points** of the leader; break runtime ties by higher accuracy and then lower rank.
+
+If no other rank meets the tolerance, take the highest-accuracy candidate of another rank and explicitly report that the tolerance was not met. The tolerance is a project judgement, not a significance threshold; interpret it alongside paired uncertainty.
+
+### Dev tuning: alpha, epoch, and temperature
+
+For the two shortlisted configurations, **freeze rank and learning rate**. Train fresh adapters on all of the fixed 60k subset and use official dev only for evaluation and selection.
+
+1. Compare alpha values `rank`, `2 × rank`, and `4 × rank`. Each alpha requires fresh training. Changing the multiplier on an existing adapter at inference would be a different experiment.
+2. Train to the pilot-defined maximum epoch budget, saving checkpoints after each epoch. Evaluate dev accuracy at those checkpoints with the common frozen decoding policy. This investigates epoch count without training separately for every stopping epoch.
+3. Use training seeds 0 and 3. Two shortlisted configurations × three alpha choices × two seeds gives **12 new training runs**, each supplying multiple checkpoints. Choose each shortlist entry's alpha and epoch by mean dev accuracy across seeds; break exact ties by fewer epochs and then smaller alpha.
+4. For the selected alpha/epoch checkpoints, compare greedy decoding and sampling temperatures 0.2 and 0.7, keeping the initial study's `top_p` and `top_k` fixed. Use matched sampling seeds for paired comparisons. These prediction runs require no weight training.
+5. Select the final rank/learning-rate/alpha/epoch/decoding configuration by mean dev accuracy across the prescribed seeds. Break exact ties by lower measured training cost and then lower inference cost. Do not choose a favourable individual seed: retain both runs and designate seed 0 as the primary model.
+
+This staged search does not test every alpha/epoch/temperature interaction. CV rank/learning-rate conclusions are conditional on initial alpha scaling and decoding. Dev scores are selection scores, not unbiased final estimates.
+
+### Training-size side experiment
+
+Construct a fixed, approximately 180k complete-premise-group subset of eligible official training data containing the 60k subset. Use sampling seed 0 and record membership.
+
+Run **two additional full-subset fits**, at ranks 4 and 8, using each rank's best learning rate from the 60k CV. Use seed 0, `alpha = 2 × rank`, the fixed CV epoch budget, and the same decoding policy. Compare against full-60k fits with these exact settings, reusing matching saved runs or scheduling matching controls. Score both sizes on the same dev examples and compare training and inference costs.
+
+These are two 180k fits, not two extra repeated CV grids. Treat this as a descriptive data-size comparison, separate from the main 60k selection procedure. Count any required 60k controls in the compute budget. Main final-model selection remains based on the 60k protocol above.
+
+## 3. Final evaluation and comparisons
+
+After freezing decisions, evaluate on official SNLI test:
+
+1. The selected zero-shot Llama baseline.
+2. The selected few-shot Llama configuration, using shared baseline decoding and fixed training-only demonstrations.
+3. The best dev-selected LoRA-adapted Llama configuration.
+
+For LoRA, evaluate both prescribed training seeds to report variability, with seed 0 as the primary run. Do not update weights on dev, merge dev into training, or change settings after inspecting test predictions. Saved full-60k dev-stage checkpoints can be used directly.
+
+Report accuracy, macro-precision, macro-F1, per-class results, and invalid-output rates. Save distinct confusion-matrix pictures for each final system. CV confusion matrices must use out-of-fold predictions, aggregated separately for each seed. Report paired score differences, acknowledging dependent folds and the limited information from two repetitions.
+
+Compare with Projects 1 and 2, documenting differences in training size, data pools, selection rules, and hardware. Reuse reliable earlier timings; label estimates and missing measurements explicitly. Plot accuracy against training and inference costs, reporting total search cost separately. Cross-project comparisons are contextual when protocols differ.
+
+## 4. Final robustness analysis
+
+Run robustness checks at the end on the **best dev-selected, tuned model**, with primary seed 0. Freeze weights, checkpoint, prompts, and decoding before inspecting outcomes. Do not select another winner or tune settings from robustness results.
+
+Also evaluate the frozen zero-shot Llama baseline on the same applicable examples. This adds inference rather than another fine-tuning search and supports comparisons of adaptation. Include earlier models on the same input transformations where feasible, with limitations disclosed. A winner-only analysis establishes that model's robustness; broader superiority claims require matched baselines.
+
+### Domain shift
+
+Use a small, reproducible GLUE MNLI evaluation sample. Specify its split, sample size, sampling seed, class balance, and canonical label mapping before prediction. Choose a split with available gold labels; do not assume numerical label IDs match SNLI. Retain source IDs. Compare the selected model and zero-shot baseline on identical examples without fitting to MNLI.
+
+### Instruction paraphrases
+
+Use DIPPER to paraphrase **only the task instruction**, preserving premise/hypothesis inputs, allowed label strings, and label meanings. Generate and manually inspect a small fixed paraphrase set before final test evaluation. Reject meaning-changing instructions by a predefined semantic check, not by their model accuracy. Adapt the tutorial script, which currently paraphrases input texts.
+
+Evaluate the selected model and zero-shot baseline on identical SNLI test examples under the original instruction and each paraphrase. Report accuracy changes and prediction agreement/flip rates; consistency alone does not establish correctness. Do not select a preferred instruction based on test outcomes.
+
+### Negation perturbations
+
+Build on Project 2's observed association between negation mismatch and correctness. Define a small, seeded test sample and remove negation from either premise or hypothesis where a grammatical transformation is possible. Record original IDs, edited side, transformation, and original and revised labels.
+
+Removing negation can change the correct NLI relationship. Manually validate transformed examples and their labels before model evaluation. Exclude ambiguous/ungrammatical cases under a documented rule and retain exclusion reasons and counts. Report accuracy on original and modified examples alongside the zero-shot baseline. Do not treat prediction changes as failures when the correct label also changes.
+
+## 5. Discussion of mitigation
+
+Use robustness findings to motivate at least one reliability improvement beyond collecting attack-specific training data. One discussion candidate is flagging examples for human review when a fixed set of meaning-preserving instruction paraphrases yields conflicting labels. Explain why disagreement could reveal sensitivity, why agreement can still be wrong, and the extra inference cost. Any operational threshold would need development evidence rather than selection on final test outcomes. Empirically implementing a mitigation is optional, following the assignment's extra-mile exercise.
