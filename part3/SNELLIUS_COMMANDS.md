@@ -3,7 +3,7 @@
 Run these commands **stage by stage**, waiting where indicated. Replace
 `YOUR_USERNAME` and `/path/to/your/gpu-venv` with your own details. The commands
 assume the repository is at `~/nlp1-student-gp57` on Snellius and use an experiment
-directory named `main`.
+directory named `qwen-seed0` (Qwen2.5-0.5B-Instruct, seed 0).
 
 GPU work runs through `sbatch`. Preparation, planning, selection, and accounting
 commands run on the login node. Generated scripts use the paths of the machine
@@ -29,8 +29,8 @@ update the `project3` branch in your Snellius checkout.
 
 ## 2. Log in and set up the environment
 
-Use your existing **CUDA-enabled** Python environment. Llama requires approved
-Hugging Face model access as well as authentication.
+Use your existing **CUDA-enabled** Python environment. The active backbone is
+`Qwen/Qwen2.5-0.5B-Instruct`, using seed 0 throughout.
 
 ```bash
 ssh YOUR_USERNAME@snellius.surf.nl
@@ -41,13 +41,12 @@ source /path/to/your/gpu-venv/bin/activate
 python -m pip install -r requirements.txt -r part3/requirements.txt
 
 export PROJECT_PYTHON="$(command -v python)"
-export PROJECT3_RUN="/scratch-shared/$USER/project3/main"
+export PROJECT3_RUN="/scratch-shared/$USER/project3/qwen-seed0"
 export HF_HOME="/scratch-shared/$USER/huggingface"
 
 mkdir -p "$PROJECT3_RUN" "$HF_HOME"
 
-hf auth login
-hf download meta-llama/Llama-3.2-3B-Instruct
+hf download Qwen/Qwen2.5-0.5B-Instruct
 ```
 
 The model cache and experiment directory must be visible to the compute nodes.
@@ -60,15 +59,19 @@ p3() {
     "$PROJECT_PYTHON" -m part3.experiment --root "$PROJECT3_RUN" "$@"
 }
 
-P3_SCRIPTS="$PWD/part3/batch scripts/main"
+P3_SCRIPTS="$PWD/part3/batch scripts/qwen-seed0"
 ```
 
 After reconnecting, activate the environment and repeat the exports and shortcut
-definitions. Installation, authentication, and downloading need not be repeated
+definitions. Installation and downloading need not be repeated
 when they are already available.
 
 If your course requires a specific account or reservation, add its supplied
 `--account=...` or `--reservation=...` option to **each** `sbatch` command below.
+
+Use this new run directory even if you previously prepared `main`. Old `main`
+artifacts and scripts retain the previous Llama/two-seed configuration.
+The pilot now contains ten tasks, and CV contains 45 training tasks.
 
 ## 3. Prepare the data and submit the pilot
 

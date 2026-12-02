@@ -51,7 +51,7 @@ class EpochAdapters(TrainerCallback):
 
 
 class FineTuning:
-    def __init__(self, device='cuda', model_name='llama-3b-instruct', use_bf16=True,
+    def __init__(self, device='cuda', model_name='qwen-0.5b-instruct', use_bf16=True,
                  model=None, tokenizer=None):
         self.device = device
         self.use_bf16 = use_bf16 and str(device).startswith('cuda')

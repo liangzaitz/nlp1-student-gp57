@@ -18,10 +18,11 @@ INSTRUCTION = (
     'Respond with exactly one label: entailment, neutral, or contradiction.'
 )
 PROMPTS = {'zero': [], 'one': [0], 'enc': [0, 1, 2], 'cne': [2, 1, 0]}
+DEFAULT_RUN_NAME = 'qwen-seed0'
 DEFAULTS = {
     'revision': 'cdb5c3d5eed6ead6e5a341c8e56e669bb666725b',
-    'model_name': 'llama-3b-instruct', 'training_rows': 60000,
-    'large_rows': 180000, 'sampling_seed': 0, 'seeds': [0, 3], 'folds': 5,
+    'model_name': 'qwen-0.5b-instruct', 'training_rows': 60000,
+    'large_rows': 180000, 'sampling_seed': 0, 'seeds': [0], 'folds': 5,
     'pilot_rows': 1200, 'max_epochs': 3, 'ranks': [4, 8, 16],
     'learning_rates': [5e-5, 1e-4, 2e-4], 'alpha_ratios': [1, 2, 4],
     'temperatures': [0.2, 0.7], 'top_p': [0.9, 1.0], 'top_k': [0, 50],

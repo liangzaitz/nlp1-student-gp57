@@ -16,7 +16,7 @@ from time import perf_counter
 import numpy as np
 import pandas as pd
 
-from .utils.snli import (DEFAULTS, INSTRUCTION, LABELS, PROMPTS, instruction_for,
+from .utils.snli import (DEFAULTS, DEFAULT_RUN_NAME, INSTRUCTION, LABELS, PROMPTS, instruction_for,
                          load, prepare, save)
 
 REPO = Path(__file__).resolve().parents[1]
@@ -488,7 +488,7 @@ def status(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=REPO / 'part3/results/main')
+    parser.add_argument('--root', type=Path, default=REPO / 'part3/results' / DEFAULT_RUN_NAME)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('prepare')
     commands.add_parser('status')

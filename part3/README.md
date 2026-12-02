@@ -1,4 +1,4 @@
-# Project 3: SNLI with Llama and LoRA
+# Project 3: SNLI with Qwen and LoRA
 
 Open [project.ipynb](project.ipynb). The design is in [project3.md](project3.md).
 The notebook prepares data, writes Slurm arrays, and produces tables and figures
@@ -12,13 +12,13 @@ For the step-by-step terminal commands, see [SNELLIUS_COMMANDS.md](SNELLIUS_COMM
 # Activate your CUDA-enabled environment first.
 python -m pip install -r requirements.txt -r part3/requirements.txt
 export HF_HOME=/path/to/shared/model-cache
-export PROJECT3_RUN=/path/to/shared/project3/main
+export PROJECT3_RUN=/path/to/shared/project3/qwen-seed0
 export PROJECT_PYTHON=/path/to/gpu-environment/bin/python
 jupyter lab part3/project.ipynb
 ```
 
-Llama requires Hugging Face model access and authentication. Cache its weights
-once before submitting concurrent arrays. Use a distinct experiment directory
+Use `Qwen/Qwen2.5-0.5B-Instruct` for prompting and LoRA, with seed 0 only.
+Cache its weights once before submitting concurrent arrays. Use a distinct experiment directory
 name for each configuration. Paths must be shared between login/compute nodes.
 Follow the notebook cells and manually submit the printed commands. The generated
 scripts live in [batch scripts](<batch scripts/README.md>).
@@ -27,18 +27,18 @@ The stages are:
 
 | Stage | Tasks | Next step |
 | --- | ---: | --- |
-| Pilot | 18 decoding runs + 1 training fit | Freeze decoding and CV epochs |
-| Prompt comparison | 32 prediction jobs | Compare zero/one/three-shot prompts |
-| LoRA CV | 90 fits, then 90 prediction jobs | Collect accounting and shortlist two ranks |
-| Dev training | 12 fits | Save every epoch's adapter |
-| Dev prediction | 12 × maximum epochs, plus 4 baseline runs | Select alpha and epoch |
-| Temperature | 12 prediction jobs | Freeze final model configuration |
+| Pilot | 9 decoding runs + 1 training fit | Freeze decoding and CV epochs |
+| Prompt comparison | 16 prediction jobs | Compare zero/one/three-shot prompts |
+| LoRA CV | 45 fits, then 45 prediction jobs | Collect accounting and shortlist two ranks |
+| Dev training | 6 fits | Save every epoch's adapter |
+| Dev prediction | 6 × maximum epochs, plus 2 baseline runs | Select alpha and epoch |
+| Temperature | 6 prediction jobs | Freeze final model configuration |
 | Data-size side experiment | 4 fits and 4 prediction jobs | Compare matched 60k/180k models on dev |
-| Final test | 6 prediction jobs | Report three systems, both seeds |
+| Final test | 3 prediction jobs | Report three systems, seed 0 |
 | Robustness | DIPPER, then reviewed-data prediction jobs | Compare winner and zero-shot baseline |
 
 Training and prediction arrays are separate. Submit predictions after training
-finishes, or attach a whole-array `afterok` dependency. Folds, seeds, and candidates
+finishes, or attach a whole-array `afterok` dependency. Folds and candidates
 run independently with one GPU per task. Completed results are skipped; failed
 indices can be resubmitted. Each training retry starts fresh.
 
@@ -47,6 +47,11 @@ Trainer instead of TRL so that **only answer tokens contribute to the loss**.
 The supplied `Generation` and `DipperParaphraser` classes handle prediction and
 instruction paraphrases. The old account-specific `.sh` scripts are tutorial
 references; use generated SNLI scripts for this experiment.
+
+Use a fresh `qwen-seed0` run directory. Previous `main` results have frozen
+Llama/two-seed settings and must stay separate. One CV pass reports fold variation
+but cannot establish seed sensitivity. The 60k/180k samples, rank/learning-rate
+grid, dev/test separation, and manual batch submission protocol are retained.
 
 ## Saved files
 
@@ -72,9 +77,9 @@ the notebook. The code cannot automatically establish semantic correctness.
 .venv/bin/python -m unittest discover -s part3/tests -v
 ```
 
-Tests use synthetic data and a tiny randomly initialised Llama on CPU, without
+Tests use synthetic data and a tiny randomly initialised Qwen on CPU, without
 model downloads. They check data isolation, matched demonstrations, all stage
 counts and selection rules, strict labels, completion-only training, frozen base
-weights, and adapter saving/reloading. They do not measure the real Llama's
+weights, and adapter saving/reloading. They do not measure the real Qwen model's
 accuracy, GPU memory requirements, or Snellius performance. Use the GPU pilot to
 check batch size and wall-time requests before the full arrays.

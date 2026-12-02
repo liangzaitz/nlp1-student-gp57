@@ -12,9 +12,11 @@ Save cleaned datasets, fold assignments, predictions, and analysis results in or
 
 ## Data and evaluation protocol
 
+The active experiment uses the fresh `qwen-seed0` results and batch-script directories. Preserve previous `main` artifacts separately; their frozen Llama/two-seed settings do not belong to this run.
+
 Use **one fixed, approximately 60,000-pair subset of official SNLI training data**, sampled with seed 0 while keeping complete premise groups. Its exact size may differ slightly from 60,000. Reuse the verified Project 2 training-only subset and example IDs where possible. Apply Project 1's cleaning rules, but verify split membership: its development pool combined official training and validation, so its sample cannot automatically be reused while reserving official validation for dev tuning. Document any necessary differences from earlier samples.
 
-Run **five grouped folds for each of seeds 0 and 3**, following Project 2. These are two CV repetitions on the same subset, not two separately sampled subsets. Use the corresponding seed for model initialisation, demonstration sampling, and batch shuffling, recording these roles separately. Share fold assignments across candidates. Keep examples with the same premise in the same fold and check cross-split premise overlap under the established cleaning policy.
+Run **one five-fold grouped CV pass with seed 0**, matching the seed-0 split from Project 2. Use seed 0 for model initialisation, demonstration sampling, generation sampling, and batch shuffling, recording these roles separately. The single-seed design reduces compute but does not estimate sensitivity to random seed. Share fold assignments across candidates. Keep examples with the same premise in the same fold and check cross-split premise overlap under the established cleaning policy.
 
 | Data | Purpose | Permitted use |
 | --- | --- | --- |
@@ -31,9 +33,9 @@ Use grouped pilot splits inside the training subset to check the pipeline, estab
 
 ### Model and classification format
 
-Use `llama-3b-instruct`, corresponding to `meta-llama/Llama-3.2-3B-Instruct`, for both prompting and LoRA adaptation. Its larger size than the tutorial's Qwen model motivates investigating it for subtle semantic classification; whether that helps is an empirical question.
+Use `qwen-0.5b-instruct`, corresponding to `Qwen/Qwen2.5-0.5B-Instruct`, for both prompting and LoRA adaptation. This is the smaller course-supported model used in Tutorial 3, chosen to reduce computational cost.
 
-Llama and Qwen are pretrained model families. LoRA is an adaptation method applicable to either; it does not require Qwen. Using Llama throughout allows comparison against the same untuned backbone. Additional model families are outside the initial implementation scope.
+Qwen is the pretrained backbone; LoRA is the adaptation method. Using Qwen throughout allows comparison against the same untuned backbone. Additional model families are outside the initial implementation scope.
 
 Present the premise and hypothesis with explicit definitions of the three allowed labels. Require exactly one canonical label. Parse labels strictly after defined whitespace/case normalisation, rather than matching a letter or arbitrary substring. Retain raw responses and count invalid outputs as incorrect, reporting their rate separately. Apply the same output-handling policy to all candidates.
 
@@ -46,11 +48,11 @@ Compare four configurations:
 3. Three-shot, ordered entailment → neutral → contradiction.
 4. Three-shot, ordered contradiction → neutral → entailment.
 
-For each seed/fold, draw demonstrations only from that fold's training portion. Use the same three examples for both three-shot orders, and reuse their entailment example for one-shot, controlling example identity. Record demonstration IDs. The two seeds provide a limited check of example-choice and fold sensitivity; this design does not separately compare one-shot demonstrations of every class.
+For each seed/fold, draw demonstrations only from that fold's training portion. Use the same three examples for both three-shot orders, and reuse their entailment example for one-shot, controlling example identity. Record demonstration IDs. The folds provide a limited check of example-choice and partition sensitivity. This single-seed design does not measure seed sensitivity or separately compare one-shot demonstrations of every class.
 
 Score configurations on held-out CV folds and report paired results and uncertainty. Prompting does not update model weights; training folds supply few-shot demonstrations. At a fixed decoding policy, zero-shot predictions can be generated once per example and reused across fold aggregations.
 
-Select the strongest few-shot configuration by mean CV accuracy across both repetitions. Evaluate the selected zero-shot and few-shot systems on dev using training-only demonstrations. Reuse those demonstration IDs for final test evaluation. Keep baseline prompt and decoding choices fixed after selection.
+Select the strongest few-shot configuration by mean CV accuracy across the five seed-0 folds. Evaluate the selected zero-shot and few-shot systems on dev using training-only demonstrations. Reuse those demonstration IDs for final test evaluation. Keep baseline prompt and decoding choices fixed after selection.
 
 ### Initial decoding study and freezing policy
 
@@ -62,7 +64,7 @@ Before main CV, conduct a small zero-shot decoding study on a fixed, grouped hel
 | `top_p` | 0.9, 1.0 |
 | `top_k` | 0 (disabled), 50 |
 
-This gives eight sampling configurations plus a greedy reference. Use sampling seeds 0 and 3 and identical pilot examples. Finalise pilot sample size and values before running the study. Select by mean pilot accuracy, preferring greedy decoding in an exact tie.
+This gives eight sampling configurations plus a greedy reference. Use sampling seed 0 and identical pilot examples. Finalise pilot sample size and values before running the study. Select by pilot accuracy, preferring greedy decoding in an exact tie.
 
 Sampling controls affect predictions only when sampling is enabled. For greedy decoding use `do_sample=False` and one beam; do not interpret temperature or filtering values as active controls. If greedy wins, record `top_p=1.0` and `top_k=0` as the fixed filtering settings for the later temperature study.
 
@@ -74,7 +76,7 @@ Produce tutorial-style comparison plots, using accuracy as the primary metric an
 
 ### Method
 
-Apply ordinary LoRA to the same pretrained Llama checkpoint. Freeze its original weights and train low-rank adapter matrices in the attention projections. Start each candidate with a fresh adapter; do not continue adapters across ranks, learning rates, alpha settings, or folds. Use the zero-shot instruction format with the correct canonical label as the supervised target.
+Apply ordinary LoRA to the same pretrained Qwen checkpoint. Freeze its original weights and train low-rank adapter matrices in the attention projections. Start each candidate with a fresh adapter; do not continue adapters across ranks, learning rates, alpha settings, or folds. Use the zero-shot instruction format with the correct canonical label as the supervised target.
 
 LoRA reduces trainable parameters and optimiser state, but still requires computation through the base model. Each independent fit therefore has meaningful GPU cost. See the [LoRA paper](https://arxiv.org/abs/2106.09685) and [PEFT LoRA reference](https://huggingface.co/docs/peft/package_reference/lora).
 
@@ -84,10 +86,10 @@ LoRA reduces trainable parameters and optimiser state, but still requires comput
 | --- | --- |
 | LoRA rank | 4, 8, 16 |
 | Learning rate | 5e-5, 1e-4, 2e-4 |
-| CV/model seeds | 0, 3 |
+| CV/model seed | 0 |
 | Grouped folds per seed | 5 |
 
-This gives **nine hyperparameter configurations, 18 configuration/seed CV experiments, and 90 independent adapter fits**. Use the common pilot-selected epoch budget and frozen decoding policy. Hold batch size, target modules, dropout, optimiser settings, and other training choices fixed and record them.
+This gives **nine hyperparameter configurations, one five-fold CV pass per configuration, and 45 independent adapter fits**. Use the common pilot-selected epoch budget and frozen decoding policy. Hold batch size, target modules, dropout, optimiser settings, and other training choices fixed and record them.
 
 Ordinary LoRA scales its adapter update by `alpha / rank`. Hold that ratio at 2 during CV: rank 4 uses alpha 8, rank 8 uses alpha 16, and rank 16 uses alpha 32. This controls explicit scaling while comparing rank; it is a starting convention, not a claim of optimality. Keep rank-stabilised LoRA disabled.
 
@@ -99,7 +101,7 @@ Keep resource comparisons simple: use **accuracy and elapsed job time** as separ
 
 Use consistent job boundaries so that setup, training, checkpoint saving, and evaluation are included in the same way across candidates. Record training-job runtime and prediction-job runtime separately; report prediction time per 1,000 examples for inference comparisons. For the overall experiment budget, sum job runtimes, including failed attempts separately. With one identical GPU per job, this also describes the total GPU allocation time, even when jobs run in parallel. Count each allocation or array task once, not again for its job steps.
 
-Plot mean CV accuracy against mean training-job runtime across the ten seed/fold runs. Show fold/seed variability so that small timing differences are not overinterpreted. No combined accuracy/runtime score is needed.
+Plot mean CV accuracy against mean training-job runtime across the five folds. Show fold variability so that small timing differences are not overinterpreted. No combined accuracy/runtime score is needed.
 
 For each rank, identify its highest-mean-CV-accuracy learning rate, breaking exact ties by shorter mean training-job runtime and then lower learning rate. Shortlist:
 
@@ -114,9 +116,9 @@ For the two shortlisted configurations, **freeze rank and learning rate**. Train
 
 1. Compare alpha values `rank`, `2 × rank`, and `4 × rank`. Each alpha requires fresh training. Changing the multiplier on an existing adapter at inference would be a different experiment.
 2. Train to the pilot-defined maximum epoch budget, saving checkpoints after each epoch. Evaluate dev accuracy at those checkpoints with the common frozen decoding policy. This investigates epoch count without training separately for every stopping epoch.
-3. Use training seeds 0 and 3. Two shortlisted configurations × three alpha choices × two seeds gives **12 new training runs**, each supplying multiple checkpoints. Choose each shortlist entry's alpha and epoch by mean dev accuracy across seeds; break exact ties by fewer epochs and then smaller alpha.
-4. For the selected alpha/epoch checkpoints, compare greedy decoding and sampling temperatures 0.2 and 0.7, keeping the initial study's `top_p` and `top_k` fixed. Use matched sampling seeds for paired comparisons. These prediction runs require no weight training.
-5. Select the final rank/learning-rate/alpha/epoch/decoding configuration by mean dev accuracy across the prescribed seeds. Break exact ties by lower measured training cost and then lower inference cost. Do not choose a favourable individual seed: retain both runs and designate seed 0 as the primary model.
+3. Use training seed 0. Two shortlisted configurations × three alpha choices gives **six new training runs**, each supplying multiple checkpoints. Choose each shortlist entry's alpha and epoch by dev accuracy; break exact ties by fewer epochs and then smaller alpha.
+4. For the selected alpha/epoch checkpoints, compare greedy decoding and sampling temperatures 0.2 and 0.7, keeping the initial study's `top_p` and `top_k` fixed. Use sampling seed 0 for each paired comparison. These prediction runs require no weight training.
+5. Select the final rank/learning-rate/alpha/epoch/decoding configuration by dev accuracy with seed 0. Break exact ties by lower measured training cost and then lower inference cost. Use seed 0 throughout; do not make claims about variation across seeds.
 
 This staged search does not test every alpha/epoch/temperature interaction. CV rank/learning-rate conclusions are conditional on initial alpha scaling and decoding. Dev scores are selection scores, not unbiased final estimates.
 
@@ -132,13 +134,13 @@ These are two 180k fits, not two extra repeated CV grids. Treat this as a descri
 
 After freezing decisions, evaluate on official SNLI test:
 
-1. The selected zero-shot Llama baseline.
-2. The selected few-shot Llama configuration, using shared baseline decoding and fixed training-only demonstrations.
-3. The best dev-selected LoRA-adapted Llama configuration.
+1. The selected zero-shot Qwen baseline.
+2. The selected few-shot Qwen configuration, using shared baseline decoding and fixed training-only demonstrations.
+3. The best dev-selected LoRA-adapted Qwen configuration.
 
-For LoRA, evaluate both prescribed training seeds to report variability, with seed 0 as the primary run. Do not update weights on dev, merge dev into training, or change settings after inspecting test predictions. Saved full-60k dev-stage checkpoints can be used directly.
+Evaluate all three systems with seed 0, using the same fixed test examples. Do not update weights on dev, merge dev into training, or change settings after inspecting test predictions. Saved full-60k dev-stage checkpoints can be used directly.
 
-Report accuracy, macro-precision, macro-F1, per-class results, and invalid-output rates. Save distinct confusion-matrix pictures for each final system. CV confusion matrices must use out-of-fold predictions, aggregated separately for each seed. Report paired score differences, acknowledging dependent folds and the limited information from two repetitions.
+Report accuracy, macro-precision, macro-F1, per-class results, and invalid-output rates. Save distinct confusion-matrix pictures for each final system. CV confusion matrices must use out-of-fold predictions, aggregated over the five seed-0 folds. Report paired score differences, acknowledging dependent folds and the lack of repeated-seed evidence.
 
 Compare with Projects 1 and 2, documenting differences in training size, data pools, selection rules, and hardware. Reuse reliable earlier timings; label estimates and missing measurements explicitly. Plot accuracy against training and inference costs, reporting total search cost separately. Cross-project comparisons are contextual when protocols differ.
 
@@ -146,7 +148,7 @@ Compare with Projects 1 and 2, documenting differences in training size, data po
 
 Run robustness checks at the end on the **best dev-selected, tuned model**, with primary seed 0. Freeze weights, checkpoint, prompts, and decoding before inspecting outcomes. Do not select another winner or tune settings from robustness results.
 
-Also evaluate the frozen zero-shot Llama baseline on the same applicable examples. This adds inference rather than another fine-tuning search and supports comparisons of adaptation. Include earlier models on the same input transformations where feasible, with limitations disclosed. A winner-only analysis establishes that model's robustness; broader superiority claims require matched baselines.
+Also evaluate the frozen zero-shot Qwen baseline on the same applicable examples. This adds inference rather than another fine-tuning search and supports comparisons of adaptation. Include earlier models on the same input transformations where feasible, with limitations disclosed. A winner-only analysis establishes that model's robustness; broader superiority claims require matched baselines.
 
 ### Domain shift
 

@@ -5,9 +5,9 @@ in a subdirectory named after the experiment directory. Generate scripts on
 Snellius so their repository and shared-results paths are correct. Nothing
 submits automatically.
 
-1. Install root requirements and `part3/requirements.txt`; authenticate for Llama.
+1. Install root requirements and `part3/requirements.txt`; use Qwen2.5-0.5B-Instruct.
 2. Set `HF_HOME` to shared project/scratch storage and cache model weights once.
-3. Set `PROJECT3_RUN` to the shared experiment directory before opening Jupyter.
+3. Set `PROJECT3_RUN` to the fresh shared `qwen-seed0` experiment directory before opening Jupyter.
 4. Run notebook sections in order. Submit each printed `sbatch` command manually.
 5. Finish a training array before its prediction array. Alternatively submit the
    prediction script with `--dependency=afterok:TRAIN_ARRAY_ID`.
@@ -21,7 +21,7 @@ array to eight concurrent tasks; your account's allocation still governs jobs.
 repository's `.venv/bin/python`. Model caches, results and adapters must be
 visible on every compute node. The GPU environment must have a CUDA build of
 PyTorch compatible with the Snellius modules; the local CPU test environment
-cannot run the Llama jobs.
+cannot run the Qwen jobs.
 
 Each run stores `job.pkl`, `result.pkl`, and training or prediction artifacts.
 Array stdout/stderr is saved under the experiment's `slurm/` directory. Failed

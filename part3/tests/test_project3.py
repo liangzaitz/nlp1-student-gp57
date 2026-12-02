@@ -58,7 +58,7 @@ class ProtocolTests(unittest.TestCase):
     def pilot(self):
         script = ex.plan(self.root, 'pilot')
         subprocess.run(['bash', '-n', str(script)], check=True)
-        self.assertIn('--array=0-18%8', script.read_text())
+        self.assertIn('--array=0-9%8', script.read_text())
         for task in ex.manifest(self.root, 'pilot'):
             self.finish(task, accuracy=.9 if task.get('policy_id') == 'greedy' else .8,
                         history=[{'epoch': 1., 'eval_loss': .4}, {'epoch': 2., 'eval_loss': .5}])
@@ -66,7 +66,7 @@ class ProtocolTests(unittest.TestCase):
 
     def cv(self):
         self.pilot()
-        for stage, count in [('prompts', 32), ('cv_train', 90), ('cv_predict', 90)]:
+        for stage, count in [('prompts', 16), ('cv_train', 45), ('cv_predict', 45)]:
             ex.plan(self.root, stage)
             tasks = ex.manifest(self.root, stage)
             self.assertEqual(len(tasks), count)
@@ -109,16 +109,16 @@ class ProtocolTests(unittest.TestCase):
     def test_end_to_end_planning_and_selection(self):
         self.cv()
         ex.plan(self.root, 'dev_train')
-        self.assertEqual(len(ex.manifest(self.root, 'dev_train')), 12)
+        self.assertEqual(len(ex.manifest(self.root, 'dev_train')), 6)
         ex.plan(self.root, 'dev_predict')
-        self.assertEqual(len(ex.manifest(self.root, 'dev_predict')), 28)
+        self.assertEqual(len(ex.manifest(self.root, 'dev_predict')), 14)
         for stage in ['dev_train', 'dev_predict']:
             for task in ex.manifest(self.root, stage):
                 self.finish(task, accuracy=.8 + task.get('rank', 0)/1000 + task.get('epoch', 0)/100)
         finalists = ex.select_dev(self.root)
         self.assertEqual({x['epoch'] for x in finalists}, {2})
         ex.plan(self.root, 'temperature')
-        self.assertEqual(len(ex.manifest(self.root, 'temperature')), 12)
+        self.assertEqual(len(ex.manifest(self.root, 'temperature')), 6)
         for task in ex.manifest(self.root, 'temperature'):
             self.finish(task, accuracy=.8 + task['rank']/1000 + int(task['policy_id'] == 'greedy')/100)
         final = ex.select_final(self.root)
@@ -126,7 +126,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertFalse(final['policy']['do_sample'])
         ex.plan(self.root, 'test')
         tests = ex.manifest(self.root, 'test')
-        self.assertEqual(len(tests), 6)
+        self.assertEqual(len(tests), 3)
         for task in tests:
             self.assertEqual(task['split'], 'test')
         ex.plan(self.root, 'side_train')
@@ -214,7 +214,7 @@ class TinyModelTests(unittest.TestCase):
         from tokenizers import Tokenizer
         from tokenizers.models import WordLevel
         from tokenizers.pre_tokenizers import Whitespace
-        from transformers import PreTrainedTokenizerFast, LlamaConfig, LlamaForCausalLM
+        from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
         from peft import PeftModel
         from part3.utils.fine_tuning import FineTuning, tokenize_example
         from part3.utils.generate import Generation
@@ -233,10 +233,10 @@ class TinyModelTests(unittest.TestCase):
         supervised = [i for i in item['labels'] if i != -100]
         self.assertEqual(supervised[0], tokenizer.convert_tokens_to_ids('entailment'))
         self.assertEqual(supervised[-1], tokenizer.eos_token_id)
-        config = LlamaConfig(vocab_size=len(vocabulary), hidden_size=32, intermediate_size=64,
+        config = Qwen2Config(vocab_size=len(vocabulary), hidden_size=32, intermediate_size=64,
             num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=2,
             max_position_embeddings=512, pad_token_id=1, eos_token_id=2, bos_token_id=2)
-        base = LlamaForCausalLM(config)
+        base = Qwen2ForCausalLM(config)
         originals = [(p, p.detach().clone()) for p in base.parameters()]
         tuning = FineTuning(device='cpu', model=base, tokenizer=tokenizer, use_bf16=False)
         tuning.load_lora_config(2, 4, lora_dropout=0.)
@@ -251,7 +251,7 @@ class TinyModelTests(unittest.TestCase):
                                 if 'lora_B' in name))
             saved = Path(directory) / 'epoch-2'
             self.assertTrue((saved / 'adapter_config.json').exists())
-            restored = PeftModel.from_pretrained(LlamaForCausalLM(config), saved)
+            restored = PeftModel.from_pretrained(Qwen2ForCausalLM(config), saved)
             restored.eval()
             generator = Generation.__new__(Generation)
             generator.model, generator.tokenizer, generator.device = restored, tokenizer, 'cpu'
@@ -263,8 +263,8 @@ class TinyModelTests(unittest.TestCase):
             self.assertTrue((predictions.prediction.isin([-1, 0, 1, 2])).all())
             self.assertGreater(elapsed, 0)
             policy = dict(do_sample=True, temperature=.7, top_p=1., top_k=0)
-            first, _ = generator.predict_snli(frame, INSTRUCTION, policy, seed=3, batch_size=2)
-            second, _ = generator.predict_snli(frame, INSTRUCTION, policy, seed=3, batch_size=2)
+            first, _ = generator.predict_snli(frame, INSTRUCTION, policy, seed=0, batch_size=2)
+            second, _ = generator.predict_snli(frame, INSTRUCTION, policy, seed=0, batch_size=2)
             self.assertEqual(first.generated_string.tolist(), second.generated_string.tolist())
             generator.max_length = 1
             with self.assertRaisesRegex(ValueError, 'exceeds'):
