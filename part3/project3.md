@@ -1,12 +1,12 @@
 
 # Project 3 overview of experiment and experiment design
 
-
+Save training dataset and predictions in organised folders as pkl files using the project3 folder structure as a model, so that results can later be reinspected. Reuse scripts like generate.py from the project 3 folder as much as possible. Clearly demarcate batch job scripts in the notebook like in the tutorial, and save in a folder called "batch scripts", so that these can be submitted in bulk but manually. 
 
 1. Framing the task as a 0-shot and few-shot prompting:
     * What LLM are you using and why?
 
-    LLama, because it is bigger; and the semantic classification task is subtle.
+    LLama, because it is bigger; and the semantic classification task is subtle. Specifically, we are using the llama-3b-instruct supported in this course, as per the tutorial.
 
     * How do you frame classification as prompting? Do you prompt the model to generate the label or did you formulate classification as multiple-choice question, or else?
 
@@ -24,11 +24,13 @@
 
     * Do sampling parameters used in generation affect classification performance?
 
-    Sampling parameters: temperature is the only hyperparameter that makes sense to vary for us, so we test performance on the devset for the two best model prior models with 3 different temperature values.
+    Sampling parameters: test temperature, top_p, and top-k for 2 different reasonable values each, for the 0-shot base model. 
+
+    Produce plots as in tutorial 3, but use accuracy and precision as main metrics, not precision and recall.
 
     * These are some hyperparameters that need to be considered when employing an LLM for the task. You could even consider to extend your experiments to a different family of LLMs, and see whether they perform better (however, be considerate of the resources available to you; stick to a model of a similar size in terms of model parameters). 
 
-    Use BERT small model, if needed. This uses both encoder and decoder.
+    We do not code this in the first place, so skip for now. Use BERT small model, if needed. This uses both encoder and decoder. 
 
 
 2. Fine tuning:
@@ -38,13 +40,16 @@
 
     * What hyperparameters did you investigate and why? What impacts did you observe in resource consumption? What were the effects in classification performance? What tradeoffs did you settle for and why?
 
-    We compare all models against the base 0-shot model which has hyperparameters 60k training dataset and LoRA rank 8; this model should be trained initially on the 60k subset of the training data. For CV estimation, we should do this for both rank 8 and rank 4 of LoRA, over two different seeds. We also do one run of CV on rank 8 for the 180k subset, and rank 16 on 60k subset. When the best model has been chosen based on CV performance (manually inspected), we do the following hyperparameter search on the devset: vary number of epochs; vary learning rate, top_k and top_p. We don't train all permutatations, but vary only one hyperparameter at a time. We will evaluate this on the hyperparameter search on the devset for SNLI, not the test set, which should be set aside for final evaluation. Use sacct and sstat and other snellius metrics to compare resource usage for different jobs. These jobs should run separately.
+    We do a full 5-fold CV grid comparisons for the following model configurations. Always use base 0-shot model with best hyperparameters decided in question 1. Then over 2 seeds of 60K subsets of the training data (these subsets should be the same as in project 2, with one subset being the same as in project 1) where the data is cleaned in the same way as in project 1, we train the following LoRA models: rank 4, rank 8, rank 16; learning rates 1e-4, 2e-4, and 5e-5. So 18 CV models in total. 
+    These models should be programmed so that the training can run in parallel on GPU on Snellius; and we can submit all trainings as batches, where we keep track of computational costs for each model training. 
 
-    %% main question is whether we need to do fine-tuning on CV folds, or whether we can make due with just fine-tuning on the devset.
+    As a side-experiment, we additionally train 2 models on a 180k subset of the training data on rank 4 and rank 8, with the learning rates are chosen as the best learning rates in the 60K training rounds. Again, we should be able to train in parallel. 
 
-    Alternative. Do a grid search on the devset. Train the base 0-shot model which has hyperparameters 60k training dataset and LoRA rank 8 on three-four different learning rates in a reasonable interval. Then pick the best learning rate, and vary rank with learning rate fixed (this is because the best rank can be confounded by learning rate). Choose number of epochs using a small pilot or citing literature. Also do a parallel experiment where dataset is 180k and rank=8 and learning rate is the best learning rate from the initial experiment. 
+    We asses the computational costs versus accuracy of each model. So we need some visualizations of CV results for each model that e.g., show accuracy/computational cost (choose some metric available on Snellius, like sacct, etc.). This should be a clearly defined metric.
 
-We manually inspect the results of CV and devset tuning to decide on best mode for compute.
+    We then do hyperparameter tuning of learning rate, epoch, temperature, and alpha on the devset for the two best-performing models with distinct LoRA ranks, according to the accuracy-for-compute metric (and not just accuracy). Choose one model as the best fine-tuned model based on accuracy on the devset here.
+
+Finally, evaluate the following models on the test set: the highest-accuracy 0-shot model, the highest-accuracy few-shot model with the optimal parameters from the hyperparameter tuning of the 0-shot model, and the best LoRA fine-tuned model. We want confusion matrices for the test set, to be saved as distinct pictures.
 
 3. Comparisons:
     * How do the different LLM-based approaches compare? How are you keeping an eye on experimental uncertainty? 
@@ -58,7 +63,7 @@ We manually inspect the results of CV and devset tuning to decide on best mode f
     * How about comparisons to the techniques from Projects 1 and 2?
     * You now have a lot of results to consider, think of appropriate ways to display them and support meaningful discussions.
 
-    Confusion matrices on the 60k subsets.
+    Confusion matrices on the 60k subsets, and the test set for the best performing model on the 60k training data.
 
 
 4. In most instances, LLM-based approaches should be motivated by much more than some improved accuracy or F1. To even begin to make a case for the costs and broader impact of LLMs, we need to at a minimum be able to show that these LLM-based approaches achieve something that earlier approaches were not likely to achieve. What could that be?
