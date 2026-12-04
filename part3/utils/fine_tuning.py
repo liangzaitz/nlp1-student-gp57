@@ -12,10 +12,16 @@ from transformers import (AutoModelForCausalLM, AutoTokenizer, Trainer,
 from .snli import MODEL_IDS, chat_messages, save
 
 
+def _ids(output):
+    """Token ids from apply_chat_template, whether it returns a list or a BatchEncoding."""
+    return output["input_ids"] if hasattr(output, "keys") else output
+
+
 def tokenize_example(tokenizer, row, max_length):
-    prefix = tokenizer.apply_chat_template(chat_messages(row), tokenize=True, add_generation_prompt=True)
-    complete = tokenizer.apply_chat_template(chat_messages(row, target=True), tokenize=True,
-                                             add_generation_prompt=False)
+    prefix = _ids(tokenizer.apply_chat_template(chat_messages(row), tokenize=True,
+                                                add_generation_prompt=True, return_dict=True))
+    complete = _ids(tokenizer.apply_chat_template(chat_messages(row, target=True), tokenize=True,
+                                                  add_generation_prompt=False, return_dict=True))
     if complete[:len(prefix)] != prefix:
         raise ValueError('Chat template does not preserve the supervised prompt prefix.')
     if len(complete) > max_length:
@@ -27,9 +33,12 @@ def tokenize_example(tokenizer, row, max_length):
 def tokenize_frame(tokenizer, frame, max_length):
     """Batch tokenisation avoids two separate tokenizer calls for every pair."""
     messages = [chat_messages(row, target=True) for row in frame.to_dict('records')]
-    prefixes = tokenizer.apply_chat_template([m[:-1] for m in messages], tokenize=True,
-                                             add_generation_prompt=True)
-    complete = tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=False)
+    prefixes = _ids(tokenizer.apply_chat_template([m[:-1] for m in messages], tokenize=True,
+                                                  add_generation_prompt=True, return_dict=True))
+    complete = _ids(tokenizer.apply_chat_template(messages, tokenize=True,
+                                                  add_generation_prompt=False, return_dict=True))
+    if not (len(prefixes) == len(complete) == len(frame)):
+        raise ValueError('Tokenised batch size does not match the number of examples.')
     rows = []
     for example_id, prefix, tokens in zip(frame.example_id, prefixes, complete):
         if tokens[:len(prefix)] != prefix or len(tokens) > max_length:
@@ -88,12 +97,12 @@ class FineTuning:
             gradient_checkpointing_kwargs={'use_reentrant': False},
             bf16=self.use_bf16, tf32=cuda, use_cpu=not cuda,
             optim='adamw_torch_fused' if cuda else 'adamw_torch',
-            lr_scheduler_type='constant', warmup_ratio=0., weight_decay=0.,
+            lr_scheduler_type='constant', warmup_steps=0, weight_decay=0.,
             eval_strategy='epoch' if eval_data is not None else 'no',
             prediction_loss_only=True, save_strategy='no', logging_strategy='epoch',
-            report_to=[], disable_tqdm=True, seed=seed, data_seed=seed,
+            report_to=[], disable_tqdm=False, seed=seed, data_seed=seed,
             dataloader_num_workers=config['workers'] if cuda else 0,
-            dataloader_pin_memory=cuda, group_by_length=True,
+            dataloader_pin_memory=cuda, train_sampling_strategy="group_by_length",
             remove_unused_columns=False, max_grad_norm=1.)
         collator = DataCollatorForSeq2Seq(self.tokenizer, padding=True,
             pad_to_multiple_of=8, label_pad_token_id=-100)

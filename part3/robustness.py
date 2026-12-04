@@ -26,7 +26,7 @@ def prepare_reviews(root, mnli=None):
     if not (reviews / 'mnli.pkl').exists():
         if mnli is None:
             from datasets import load_dataset
-            rows = load_dataset('glue', 'mnli', split='validation_matched')
+            rows = load_dataset('nyu-mll/glue', 'mnli', split='validation_matched')
             names = rows.features['label'].names
             mnli = rows.to_pandas()
             mnli['example_id'] = [f'mnli:validation_matched:{i}' for i in range(len(mnli))]

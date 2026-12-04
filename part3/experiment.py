@@ -174,7 +174,7 @@ def plan(root, stage):
                     **candidate, train_id=name, adapter=f'epoch-{candidate["epoch"]}', policy_id=policy_name(p)))
     elif stage in ['side_train', 'side_predict']:
         pilot, cv = selection(root, 'pilot'), selection(root, 'cv')
-        for rank, split in product([4, 8], ['train', 'large']):
+        for rank, split in product([8], ['train', 'large']):
             candidate = next(c for c in cv['best_by_rank'] if c['rank'] == rank)
             name = f'side-{split}-' + training_name(rank, candidate['learning_rate'], 0)
             if stage == 'side_train':

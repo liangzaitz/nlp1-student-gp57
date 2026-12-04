@@ -18,21 +18,21 @@ INSTRUCTION = (
     'Respond with exactly one label: entailment, neutral, or contradiction.'
 )
 PROMPTS = {'zero': [], 'one': [0], 'enc': [0, 1, 2], 'cne': [2, 1, 0]}
-DEFAULT_RUN_NAME = 'qwen-seed0'
+DEFAULT_RUN_NAME = 'qwen-r816'
 DEFAULTS = {
     'revision': 'cdb5c3d5eed6ead6e5a341c8e56e669bb666725b',
-    'model_name': 'qwen-0.5b-instruct', 'training_rows': 60000,
-    'large_rows': 180000, 'sampling_seed': 0, 'seeds': [0], 'folds': 5,
-    'pilot_rows': 1200, 'max_epochs': 3, 'ranks': [4, 8, 16],
-    'learning_rates': [5e-5, 1e-4, 2e-4], 'alpha_ratios': [1, 2, 4],
+    'model_name': 'qwen-0.5b-instruct', 'training_rows': 10000,
+    'large_rows': 30000, 'sampling_seed': 0, 'seeds': [0], 'folds': 3,
+    'pilot_rows': 1200, 'max_epochs': 3, 'ranks': [8, 16],
+    'learning_rates': [1e-4], 'alpha_ratios': [2],
     'temperatures': [0.2, 0.7], 'top_p': [0.9, 1.0], 'top_k': [0, 50],
-    'tolerance': 0.005, 'batch_size': 8, 'gradient_accumulation': 4,
+    'tolerance': 0.005, 'batch_size': 32, 'gradient_accumulation': 1,
     'generation_batch_size': 32, 'max_length': 1024, 'max_new_tokens': 8,
     'lora_dropout': 0.05, 'target_modules': ['q_proj', 'k_proj', 'v_proj', 'o_proj'],
-    'gradient_checkpointing': True, 'workers': 4, 'mnli_rows': 600,
+    'gradient_checkpointing': False, 'workers': 4, 'mnli_rows': 600,
     'negation_rows': 100, 'paraphrases': 3,
-    'partition': 'gpu_a100', 'cpus': 4, 'memory': '64G',
-    'train_time': '08:00:00', 'predict_time': '02:00:00', 'parallel_jobs': 8,
+    'partition': 'gpu_a100', 'cpus': 4, 'memory': '32G',
+    'train_time': '00:40:00', 'predict_time': '00:20:00', 'parallel_jobs': 8,
 }
 
 
