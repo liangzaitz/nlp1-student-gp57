@@ -1,6 +1,6 @@
 """Small staged experiment runner: plan arrays, run one task, collect, select.
 
-The notebook is the control surface; each array task owns one results directory.
+Plan jobs from the notebook or command line. Each array task owns one results directory.
 Nothing here submits jobs automatically or evaluates test during selection.
 """
 import argparse
@@ -16,12 +16,18 @@ from time import perf_counter
 import numpy as np
 import pandas as pd
 
+from .robustness import (ROBUSTNESS_SPLITS, freeze_reviews, load_robustness_split,
+                         prepare_mnli, prepare_reviews, robustness_summary)
 from .utils.snli import (DEFAULTS, DEFAULT_RUN_NAME, INSTRUCTION, LABELS, PROMPTS, instruction_for,
                          load, prepare, save)
 
 REPO = Path(__file__).resolve().parents[1]
 STAGES = ['pilot', 'prompts', 'cv_train', 'cv_predict', 'dev_train', 'dev_predict',
-          'temperature', 'side_train', 'side_predict', 'test', 'paraphrases', 'robustness']
+          'temperature', 'side_train', 'side_predict', 'test', *ROBUSTNESS_SPLITS]
+RETIRED_STAGES = {
+    'paraphrases': 'Generate SNLI inputs with python -m part3.paraphrase_snli_inputs.',
+    'robustness': 'Plan mnli, paraphrase_eval, or negation_eval independently.',
+}
 GREEDY = {'do_sample': False, 'temperature': 1., 'top_p': 1., 'top_k': 0}
 
 
@@ -118,6 +124,8 @@ export OMP_NUM_THREADS={cfg['cpus']}
 
 
 def plan(root, stage):
+    if stage in RETIRED_STAGES:
+        raise ValueError(f'The {stage} stage was retired. {RETIRED_STAGES[stage]}')
     root = Path(root)
     cfg = load(root / 'config.pkl')
     tasks = []
@@ -192,22 +200,20 @@ def plan(root, stage):
             name = 'dev-' + training_name(final['rank'], final['learning_rate'], seed, final['alpha'])
             tasks.append(_predict(f'test-lora-s{seed}', 'test', final['policy'], seed,
                 system='lora', train_id=name, adapter=f'epoch-{final["epoch"]}'))
-    elif stage == 'paraphrases':
-        selection(root, 'final')
-        tasks = [{'id': 'instruction-paraphrases', 'kind': 'paraphrase', 'seed': 0}]
-    elif stage == 'robustness':
+    elif stage in ROBUSTNESS_SPLITS:
         final = selection(root, 'final')
-        reviewed = load(root / 'robustness.pkl')
+        pilot = selection(root, 'pilot')
+        if stage == 'mnli':
+            prepare_mnli(root)
+        else:
+            condition = 'paraphrases' if stage == 'paraphrase_eval' else 'negation'
+            freeze_reviews(root, condition=condition)
         name = 'dev-' + training_name(final['rank'], final['learning_rate'], 0, final['alpha'])
         for system in ['zero', 'lora']:
             extra = dict(train_id=name, adapter=f'epoch-{final["epoch"]}') if system == 'lora' else {}
-            p = final['policy'] if system == 'lora' else selection(root, 'pilot')['policy']
-            for split in ['mnli', 'negation_original', 'negation_modified']:
-                tasks.append(_predict(f'robust-{system}-{split}', split, p, system=system, **extra))
-            # Include the original instruction so consistency does not depend on test-stage artifacts.
-            for index, instruction in enumerate([INSTRUCTION] + reviewed['instructions']):
-                tasks.append(_predict(f'robust-{system}-instruction-{index}', 'test', p,
-                    system=system, instruction=instruction, variant=index, **extra))
+            policy = final['policy'] if system == 'lora' else pilot['policy']
+            for split in ROBUSTNESS_SPLITS[stage]:
+                tasks.append(_predict(f'{stage}-{system}-{split}', split, policy, system=system, **extra))
     else:
         raise ValueError(f'Unknown stage {stage}')
     return write_batch(root, stage, tasks)
@@ -224,6 +230,8 @@ def task_data(data, task):
 
 def run(root, stage, index):
     """Exactly one task per process/GPU; publishes result only on full success."""
+    if stage in RETIRED_STAGES:
+        raise ValueError(f'The {stage} stage was retired. {RETIRED_STAGES[stage]}')
     import torch
     from transformers import set_seed
     from .utils.eval_analysis_utils import score_predictions
@@ -258,15 +266,7 @@ def run(root, stage, index):
             from importlib.metadata import version
             info['versions'] = {name: version(name) for name in ['torch', 'transformers', 'peft', 'datasets']}
             started = perf_counter()
-            if task['kind'] == 'paraphrase':
-                from .utils.paraphrase import instruction_candidates
-                rows = instruction_candidates(cfg['paraphrases'], task['seed'])
-                review = root / 'reviews/instructions.csv'
-                review.parent.mkdir(parents=True, exist_ok=True)
-                if not review.exists():
-                    rows.to_csv(review, index=False)
-                output = {'review_file': str(review)}
-            elif task['kind'] == 'train':
+            if task['kind'] == 'train':
                 from .utils.fine_tuning import FineTuning
                 fitting, heldout = task_data(data, task)
                 if task['split'] != 'cv':
@@ -280,9 +280,11 @@ def run(root, stage, index):
                 save(path / 'training_ids.pkl', fitting.example_id.tolist())
             else:
                 from .utils.generate import Generation
-                if task['split'] in ['mnli', 'negation_original', 'negation_modified']:
-                    data = {**data, **load(root / 'robustness.pkl')}
-                fitting, frame = task_data(data, task)
+                if stage in ROBUSTNESS_SPLITS:
+                    fitting = data['train']
+                    frame = load_robustness_split(root, stage, task['split'])
+                else:
+                    fitting, frame = task_data(data, task)
                 adapter = None
                 if task.get('train_id'):
                     result(root, task['train_id'])  # Refuse partial/failed training artifacts.
@@ -488,11 +490,15 @@ def status(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=REPO / 'part3/results' / DEFAULT_RUN_NAME)
+    parser.add_argument('--root', type=Path,
+                        default=os.environ.get('PROJECT3_RUN', REPO / 'part3/results' / DEFAULT_RUN_NAME))
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('prepare')
     commands.add_parser('status')
     commands.add_parser('accounting')
+    commands.add_parser('prepare-reviews', help='Prepare the MNLI sample and negation review CSV')
+    summary = commands.add_parser('robustness-summary', help='Read saved predictions and score one robustness stage')
+    summary.add_argument('stage', choices=ROBUSTNESS_SPLITS)
     p = commands.add_parser('plan'); p.add_argument('stage', choices=STAGES)
     p = commands.add_parser('run'); p.add_argument('stage', choices=STAGES); p.add_argument('index', type=int)
     p = commands.add_parser('select'); p.add_argument('stage', choices=['pilot', 'cv', 'dev', 'final'])
@@ -507,6 +513,12 @@ def main():
         print(globals()['select_' + args.stage](args.root))
     elif args.command == 'accounting':
         print(collect_accounting(args.root).to_string(index=False))
+    elif args.command == 'prepare-reviews':
+        print(prepare_reviews(args.root))
+    elif args.command == 'robustness-summary':
+        scores = robustness_summary(args.root, stage=args.stage)
+        save(args.root / 'analysis' / f'{args.stage}_scores.pkl', scores)
+        print(scores.to_string(index=False))
     else:
         print(status(args.root).to_string(index=False))
 

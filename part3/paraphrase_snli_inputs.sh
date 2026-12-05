@@ -6,18 +6,22 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --gpus=1
 #SBATCH --time=03:00:00
-#SBATCH --output=/scratch-shared/scur0565/project3/qwen-r816/slurm/paraphrase_%j.out
-#SBATCH --error=/scratch-shared/scur0565/project3/qwen-r816/slurm/paraphrase_%j.err
+#SBATCH --output=paraphrase_snli_%j.out
+#SBATCH --error=paraphrase_snli_%j.err
 
 set -euo pipefail
 
-PROJECT_HOME=/scratch-shared/scur0565/nlp1-student-gp57
-cd "$PROJECT_HOME"
+cd "${PROJECT_HOME:-${SLURM_SUBMIT_DIR:-$PWD}}"
 
-source /scratch-shared/scur0565/venv314/bin/activate
-export HF_HOME=/scratch-shared/scur0565/.cache/huggingface
-export NLTK_DATA=/scratch-shared/scur0565/nltk_data
+scratch="/scratch-shared/$USER"
+export PROJECT3_RUN="${PROJECT3_RUN:-$scratch/project3/qwen-r816}"
+export HF_HOME="${HF_HOME:-$scratch/.cache/huggingface}"
+export NLTK_DATA="${NLTK_DATA:-$scratch/nltk_data}"
 export PYTHONUNBUFFERED=1
 
+if [[ -z "${PROJECT_PYTHON:-}" && -z "${VIRTUAL_ENV:-}" && -x "$scratch/venv314/bin/python" ]]; then
+    PROJECT_PYTHON="$scratch/venv314/bin/python"
+fi
+
 nvidia-smi
-python3 -m part3.paraphrase_snli_inputs
+"${PROJECT_PYTHON:-python3}" -m part3.paraphrase_snli_inputs "$@"

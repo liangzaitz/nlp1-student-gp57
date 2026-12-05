@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from part3 import experiment as ex
-from part3.robustness import prepare_reviews, freeze_reviews
+from part3.robustness import freeze_reviews, prepare_mnli, prepare_reviews, robustness_summary
 from part3.utils.snli import (DEFAULTS, INSTRUCTION, LABELS, instruction_for, load,
                               parse_label, prepare, save)
 from part3.utils.eval_analysis_utils import score_predictions
@@ -132,23 +132,84 @@ class ProtocolTests(unittest.TestCase):
         ex.plan(self.root, 'side_train')
         self.assertEqual(len(ex.manifest(self.root, 'side_train')), 4)
         self.assertEqual(sum(t['split'] == 'large' for t in ex.manifest(self.root, 'side_train')), 2)
-        # Reviews are semantic input, not automatically approved by the runner.
-        mnli = self.data['dev'].copy()
-        prepare_reviews(self.root, mnli=mnli)
-        reviews = self.root / 'reviews'
-        pd.DataFrame([dict(instruction=INSTRUCTION, approved='', notes='')]).to_csv(reviews / 'instructions.csv', index=False)
-        with self.assertRaises(ValueError):
-            freeze_reviews(self.root)
-        instructions = pd.read_csv(reviews / 'instructions.csv')
-        instructions['approved'] = 'yes'
-        instructions.to_csv(reviews / 'instructions.csv', index=False)
-        neg = pd.read_csv(reviews / 'negation.csv', keep_default_na=False)
-        neg['approved'], neg['revised_label'] = 'yes', 'neutral'
-        neg.to_csv(reviews / 'negation.csv', index=False)
-        reviewed = freeze_reviews(self.root)
+
+    def test_robustness_stages_use_frozen_models_and_independent_reviews(self):
+        lora_policy = {**ex.GREEDY, 'do_sample': True, 'temperature': .2}
+        ex.freeze(self.root, 'pilot', {'policy': ex.GREEDY, 'epochs': 1})
+        ex.freeze(self.root, 'final', {'rank': 8, 'learning_rate': 1e-4, 'alpha': 16,
+                                       'epoch': 1, 'policy': lora_policy})
+
+        prepare_mnli(self.root, mnli=self.data['dev'])
+        ex.plan(self.root, 'mnli')
+        self.assertFalse((self.root / 'reviews/negation.pkl').exists())
+        self.assertFalse((self.root / 'reviews/paraphrases.pkl').exists())
+
+        reviews = prepare_reviews(self.root, mnli=self.data['dev'])
+        negation_path = reviews / 'negation.csv'
+        negations = pd.read_csv(negation_path, keep_default_na=False)
+        negations['approved'], negations['revised_label'] = 'yes', 'neutral'
+        negations.to_csv(negation_path, index=False)
+        ex.plan(self.root, 'negation_eval')
+        reviewed = freeze_reviews(self.root, condition='negation')
         self.assertEqual(set(reviewed['negation_modified'].label), {1})
-        ex.plan(self.root, 'robustness')
-        self.assertEqual(len(ex.manifest(self.root, 'robustness')), 10)
+
+        rewrites = self.data['dev'].iloc[:3].rename(columns={
+            'premise': 'premise_original', 'hypothesis': 'hypothesis_original',
+        }).copy()
+        rewrites['premise_paraphrased'] = rewrites['premise_original'] + ' reworded'
+        rewrites['premise_approved'] = 'yes'
+        rewrites['premise_notes'] = ''
+        rewrite_path = self.root / 'input_paraphrases/paraphrased_inputs.csv'
+        rewrite_path.parent.mkdir()
+        first_id = rewrites.index[0]
+        rewrites.loc[first_id, 'premise_approved'] = ''
+        rewrites.to_csv(rewrite_path, index=False)
+        with self.assertRaises(ValueError):
+            ex.plan(self.root, 'paraphrase_eval')
+        rewrites.loc[first_id, ['premise_approved', 'premise_notes']] = ['no', 'Meaning changed']
+        rewrites.to_csv(rewrite_path, index=False)
+        ex.plan(self.root, 'paraphrase_eval')
+        paraphrases = freeze_reviews(self.root, condition='paraphrases')
+
+        for stage, splits in [
+            ('mnli', ['mnli']),
+            ('negation_eval', ['negation_original', 'negation_modified']),
+            ('paraphrase_eval', ['paraphrase_premise_original', 'paraphrase_premise']),
+        ]:
+            tasks = ex.manifest(self.root, stage)
+            self.assertCountEqual([(t['system'], t['split']) for t in tasks],
+                                  [(system, split) for system in ['zero', 'lora'] for split in splits])
+            for task in tasks:
+                self.assertEqual(task['mode'], 'zero')
+                self.assertNotIn('instruction', task)
+                if task['system'] == 'lora':
+                    self.assertEqual(task['train_id'], 'dev-r8-lr0.0001-a16-s0')
+                    self.assertEqual(task['adapter'], 'epoch-1')
+                    self.assertEqual(task['policy'], lora_policy)
+                else:
+                    self.assertNotIn('train_id', task)
+                    self.assertEqual(task['policy'], ex.GREEDY)
+
+        original = paraphrases['paraphrase_premise_original']
+        modified = paraphrases['paraphrase_premise']
+        self.assertEqual(len(original), 2)
+        unchanged = ['example_id', 'label', 'hypothesis']
+        pd.testing.assert_frame_equal(original[unchanged], modified[unchanged])
+        self.assertTrue(original.premise.ne(modified.premise).all())
+
+        for task in ex.manifest(self.root, 'paraphrase_eval'):
+            frame = paraphrases[task['split']].copy()
+            frame['prediction'] = frame.label
+            if task['split'] == 'paraphrase_premise':
+                row = frame.index[0]
+                frame.loc[row, 'prediction'] = (frame.loc[row, 'label'] + 2) % len(LABELS)
+                frame = frame.iloc[::-1].reset_index(drop=True)
+            self.finish(task, **score_predictions(frame))
+            save(self.root / 'runs' / task['id'] / 'predictions.pkl', frame)
+        summary = robustness_summary(self.root, stage='paraphrase_eval')
+        premise = summary.loc[summary.condition.eq('paraphrase_premise')]
+        self.assertEqual(premise.agreement.tolist(), [.5, .5])
+        self.assertEqual(premise.accuracy_change.tolist(), [-.5, -.5])
 
     def test_no_partial_selection_or_silent_accounting_fallback(self):
         ex.plan(self.root, 'pilot')
